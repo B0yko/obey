@@ -7,7 +7,7 @@
   "additionalProperties": false,
   "$defs": {
     "globs": {"type": "array", "items": {"type": "string", "minLength": 1}},
-    "regex": {"type": "string", "minLength": 1},
+    "regex": {"type": "string", "minLength": 1, "format": "regex"},
     "checker": {
       "type": "object",
       "required": ["type", "params"],

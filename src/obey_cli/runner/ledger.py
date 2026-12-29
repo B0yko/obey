@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
+import math
 import time
 from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass
@@ -60,25 +61,43 @@ def _locked(path: Path, mode: str) -> Iterator[IO[str]]:
         fcntl.flock(fh.fileno(), fcntl.LOCK_EX if "a" in mode or "w" in mode else fcntl.LOCK_SH)
         try:
             yield fh
+            fh.flush()  # Publish buffered writes before releasing the process lock.
         finally:
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
+def _check_amount(value: float) -> None:
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        raise ValueError("cost and budget values must be finite non-negative numbers")
+
+
 class Ledger:
     def __init__(self, path: Path, budget_usd: float | None = None):
+        if budget_usd is not None:
+            _check_amount(budget_usd)
         self.path = path
         self.budget_usd = budget_usd
 
     def record(self, entry: Entry) -> None:
+        _check_amount(entry.cost_usd)
         with _locked(self.path, "a") as fh:
-            fh.write(json.dumps(asdict(entry), sort_keys=True) + "\n")
+            fh.write(json.dumps(asdict(entry), sort_keys=True, allow_nan=False) + "\n")
 
     def entries(self) -> list[Entry]:
         if not self.path.exists():
             return []
         with _locked(self.path, "r") as fh:
-            rows = [json.loads(line) for line in fh if line.strip()]
-        return [Entry(**row) for row in rows]
+            entries = []
+            for lineno, line in enumerate(fh, 1):
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                    _check_amount(row["cost_usd"])
+                    entries.append(Entry(**row))
+                except (KeyError, ValueError, TypeError, RecursionError, OverflowError) as exc:
+                    raise BudgetExceeded(f"{self.path}:{lineno}: invalid ledger entry; cannot verify spend") from exc
+        return entries
 
     def spent(self, run_id: str | None = None) -> float:
         return sum(e.cost_usd for e in self.entries() if run_id is None or e.run_id == run_id)
@@ -88,6 +107,7 @@ class Ledger:
 
     def check(self, next_cost_usd: float = 0.0) -> None:
         """Raise BudgetExceeded when spending `next_cost_usd` more would cross the budget."""
+        _check_amount(next_cost_usd)
         if self.budget_usd is None:
             return
         spent = self.spent()

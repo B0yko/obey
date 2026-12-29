@@ -84,7 +84,19 @@ def lint(root: Path, config_name: str = cfg.CONFIG_NAME, write_badge: bool = Tru
         if not compiled_path.exists():
             res.bad("enforcement files exist but .obey/hooks/rules.json is missing; run `obey enforce`")
         else:
-            compiled = json.loads(compiled_path.read_text(encoding="utf-8"))
+            try:
+                compiled = json.loads(compiled_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, RecursionError):
+                compiled = None
+            if (
+                not isinstance(compiled, dict)
+                or not isinstance(compiled.get("rules"), list)
+                or not all(
+                    isinstance(r, dict) and isinstance(r.get("id"), str) and "checker" in r for r in compiled["rules"]
+                )
+            ):
+                res.bad(f"invalid {compiled_path}; run `obey enforce`")
+                return res
             by_id = {r["id"]: r for r in rules}
             stale = [
                 r["id"]
@@ -108,7 +120,9 @@ def lint(root: Path, config_name: str = cfg.CONFIG_NAME, write_badge: bool = Tru
     badge_path = root / "obey-badge.json"
     if write_badge:
         report_path = root / ".obey" / "report.json"
-        report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.exists() else None
+        from obey_cli.replay import read_report
+
+        report = read_report(report_path) if report_path.exists() else None
         data = badge(report, rules_total=len(active))
         text = json.dumps(data) + "\n"
         if not badge_path.exists() or badge_path.read_text(encoding="utf-8") != text:

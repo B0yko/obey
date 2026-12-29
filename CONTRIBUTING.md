@@ -6,13 +6,17 @@ Thanks for helping. obey measures coding agents, so changes to anything that dec
 
 ```bash
 git clone https://github.com/B0yko/obey && cd obey
-uv sync
+uv sync --locked --python 3.12
 uv run pytest -q
 uv run ruff check . && uv run ruff format --check . && uv run mypy
 ```
 
 Tests make no network calls (a fixture blocks sockets); tests that need Docker or a paid model are marked and skipped by
 default.
+
+For changes to saved runs, check `uv run obey demo --json` and replay both plain JSONL and
+gzip files. Keep [the run schema](schemas/run-v1.json), [the report schema](schemas/report-v1.json)
+and the wheel in sync. Use fake costs and an isolated ledger for concurrency tests.
 
 ## Rules for changes
 

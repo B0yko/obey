@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -42,23 +43,49 @@ def rule_id(text: str) -> str:
 def validate(data: Any) -> list[str]:
     import jsonschema
 
-    validator = jsonschema.Draft202012Validator(schema("obey-config-v1.json"))
+    validator = jsonschema.Draft202012Validator(
+        schema("obey-config-v1.json"), format_checker=jsonschema.FormatChecker(["regex"])
+    )
     errors = []
-    for err in sorted(validator.iter_errors(data), key=lambda e: list(e.absolute_path)):
+    try:
+        problems = sorted(validator.iter_errors(data), key=lambda e: list(e.absolute_path))
+    except (RecursionError, OverflowError):
+        return ["invalid nesting or regex size"]
+    for err in problems:
         where = "/".join(str(p) for p in err.absolute_path) or "(root)"
         errors.append(f"{where}: {err.message}")
-    ids = [r.get("id") for r in (data.get("rules") or [])] if isinstance(data, dict) else []
-    dupes = sorted({i for i in ids if ids.count(i) > 1})
+    rules = data.get("rules") if isinstance(data, dict) else None
+    ids = Counter(
+        r["id"]
+        for r in (rules if isinstance(rules, list) else [])
+        if isinstance(r, dict) and isinstance(r.get("id"), str)
+    )
+    dupes = sorted(i for i, count in ids.items() if count > 1)
     errors += [f"rules: duplicate id {d}" for d in dupes]
     return errors
 
 
+class _Loader(yaml.SafeLoader):
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+        # Preserve YAML merge semantics, but never silently overwrite an explicit setting.
+        seen: set[str] = set()
+        for key, _value in node.value:
+            if key.tag == "tag:yaml.org,2002:merge":
+                continue
+            if key.tag != "tag:yaml.org,2002:str" or key.value in seen:
+                raise yaml.YAMLError(f"duplicate or non-string key at line {key.start_mark.line + 1}")
+            seen.add(key.value)
+        return super().construct_mapping(node, deep=deep)
+
+
 def load(path: Path) -> dict[str, Any]:
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=_Loader)  # noqa: S506 - SafeLoader subclass
     except FileNotFoundError as exc:
         raise ConfigError(f"{path} not found; run `obey extract` first") from exc
-    except yaml.YAMLError as exc:
+    except (OSError, UnicodeError) as exc:
+        raise ConfigError(f"{path}: cannot read configuration: {exc}") from exc
+    except (yaml.YAMLError, RecursionError) as exc:
         raise ConfigError(f"{path}: invalid YAML: {exc}") from exc
     errors = validate(data)
     if errors:

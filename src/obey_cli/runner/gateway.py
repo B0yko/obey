@@ -17,6 +17,7 @@ import contextlib
 import hmac
 import http.client
 import json
+import math
 import os
 import re
 import sys
@@ -81,6 +82,9 @@ class Config:
         token: str = DUMMY_TOKEN,
         run_ids: Optional[Iterable[str]] = None,
     ):
+        for amount in (budget, run_cap):
+            if amount is not None and (not math.isfinite(amount) or amount < 0):
+                raise ValueError("expected finite non-negative USD limits")
         self.key = key
         self.model = model
         self.ledger = ledger
@@ -103,6 +107,8 @@ class Config:
                         self._add(str(row.get("run_id")), float(row.get("cost_usd", 0.0)))
 
     def _add(self, run_id: str, cost: float) -> None:
+        if not math.isfinite(cost) or cost < 0:
+            raise ValueError("invalid cost")
         self.spent[run_id] = self.spent.get(run_id, 0.0) + cost
         self.total += cost
 

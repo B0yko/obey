@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import sys
 from collections.abc import Callable, Sequence
@@ -10,6 +11,7 @@ from pathlib import Path
 
 from obey_cli import __version__
 from obey_cli.config import CONFIG_NAME, ConfigError
+from obey_cli.runner.ledger import BudgetExceeded
 
 Handler = Callable[[argparse.Namespace], int]
 
@@ -59,6 +61,24 @@ def cmd_extract(args: argparse.Namespace) -> int:
     return 0
 
 
+def _money(value: str) -> float:
+    amount = float(value)
+    if not math.isfinite(amount) or amount < 0:
+        raise argparse.ArgumentTypeError("expected a finite non-negative USD amount")
+    return amount
+
+
+def _positive(value: str) -> int:
+    count = int(value)
+    if count < 1:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return count
+
+
+def _baseline(value: str) -> int:
+    return 0 if value == "0" else _positive(value)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="obey",
@@ -79,7 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("extract", "turn instruction files into checkable rules in obey.yaml", cmd_extract)
     p.add_argument("--llm", action="store_true", help="propose checkers for unmapped rules with an LLM (reviewed)")
     p.add_argument("--llm-model", default=None, help="model for --llm (default: $OBEY_LLM_MODEL)")
-    p.add_argument("--budget", type=float, default=1.0, help="USD cap for --llm calls (default: 1.0)")
+    p.add_argument("--budget", type=_money, default=1.0, help="USD cap for --llm calls (default: 1.0)")
     p.add_argument("--include-local", action="store_true", help="also read CLAUDE.local.md")
     p.add_argument("--dry-run", action="store_true", help="print obey.yaml instead of writing it")
 
@@ -91,12 +111,16 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("run", "run your coding agent on the probes in a sandbox and score each rule", c.cmd_run)
     p.add_argument("--agent", default=None, help="claude-code | codex | opencode | copilot | gemini")
     p.add_argument("--model", default=None, help="model id at your provider, e.g. anthropic/claude-haiku-5.5")
-    p.add_argument("--trials", type=int, default=5, help="runs per probe (default: 5)")
-    p.add_argument("--baseline-trials", type=int, default=3, help="runs per probe with the rule removed (default: 3)")
+    p.add_argument("--trials", type=_positive, default=5, help="runs per probe (default: 5)")
+    p.add_argument(
+        "--baseline-trials", type=_baseline, default=3, help="runs per probe with the rule removed (default: 3)"
+    )
     p.add_argument("--no-baseline", action="store_true", help="skip the no-rule baseline arm")
     p.add_argument("--rules", default=None, help="comma-separated rule ids (default: all active rules with probes)")
-    p.add_argument("--budget", type=float, default=5.0, help="USD cap enforced by the ledger (default: 5)")
-    p.add_argument("--run-cap", type=float, default=0.5, help="USD cap per run, enforced by the gateway (default: 0.5)")
+    p.add_argument("--budget", type=_money, default=5.0, help="USD cap enforced by the ledger (default: 5)")
+    p.add_argument(
+        "--run-cap", type=_money, default=0.5, help="USD cap per run, enforced by the gateway (default: 0.5)"
+    )
     p.add_argument("--estimate", action="store_true", help="print runs × estimated cost and exit")
     p.add_argument(
         "--compare",
@@ -109,7 +133,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="claude,codex,cursor,gemini,copilot,opencode,precommit",
         help="enforcement targets for --compare",
     )
-    p.add_argument("--concurrency", type=int, default=4)
+    p.add_argument("--concurrency", type=_positive, default=4)
     p.add_argument(
         "--image", default=None, help="sandbox image (default: sandbox.image in obey.yaml, then obey-sandbox:0.1.0)"
     )
@@ -118,7 +142,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--offline-price", action="store_true", help="do not fetch model prices for --estimate")
 
     p = add("report", "re-score recorded runs with the current checkers and render the report", c.cmd_report)
-    p.add_argument("runs", help="runs.jsonl written by `obey run`")
+    p.add_argument("runs", help="runs.jsonl or runs.jsonl.gz written by `obey run`")
     p.add_argument("--format", choices=["files", "html", "md", "json"], default="files")
 
     p = add("enforce", "compile rules into hooks for your agents and a git pre-commit check", c.cmd_enforce)
@@ -149,6 +173,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = add("demo", "replay recorded runs on the bundled demo repository (no API key, no Docker)", c.cmd_demo)
     p.add_argument("--html", default=None, metavar="PATH", help="also write the HTML report here")
+    p.add_argument("--json", action="store_true", help="print the recorded comparison as obey-report-v1")
 
     p = add("study", "reproduce the study: survey, run (pilot, main, enforce), plan, report", c.cmd_study)
     p.add_argument("study_command", choices=["survey", "run", "plan", "report"])
@@ -156,11 +181,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--analyse", action="store_true", help="survey: compute features at the pinned commits")
     p.add_argument("--llm", action="store_true", help="survey: classify unmapped rules with an LLM")
     p.add_argument("--llm-model", default=None)
-    p.add_argument("--target", type=int, default=600)
+    p.add_argument("--target", type=_positive, default=600)
     p.add_argument("--phase", choices=["pilot", "main", "enforce"], default="pilot")
-    p.add_argument("--trials", type=int, default=1)
-    p.add_argument("--budget", type=float, default=3.0)
-    p.add_argument("--concurrency", type=int, default=6)
+    p.add_argument("--trials", type=_positive, default=1)
+    p.add_argument("--budget", type=_money, default=3.0)
+    p.add_argument("--concurrency", type=_positive, default=6)
     p.add_argument("--image", default=None)
     p.add_argument("--repos", default=None)
     p.add_argument("--slots", default=None)
@@ -189,7 +214,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         code: int = args.handler(args)
         return code
-    except ConfigError as exc:
+    except (ConfigError, BudgetExceeded) as exc:
         _err(str(exc))
         return 1
     except KeyboardInterrupt:
@@ -199,3 +224,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         # `obey enforce --dry-run | head`: the reader went away; stop quietly, as other command-line tools do.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 141
+    except (OSError, UnicodeError) as exc:
+        _err(str(exc))
+        return 2

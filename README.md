@@ -6,8 +6,8 @@
 
 **You wrote rules for your coding agent. Does it follow them?**
 
-AGENTS.md, CLAUDE.md and Cursor rules tell coding agents how to work in your repository, but nothing checks that they
-do. obey tests every rule against what the agent actually did, and turns the rules it breaks into hooks it cannot skip.
+obey turns checkable instructions in AGENTS.md, CLAUDE.md and Cursor rules into tests for coding agents.
+It scores commands, edits and commits. You can install the same checks as agent hooks or Git hooks.
 
 [![CI](https://github.com/B0yko/obey/actions/workflows/ci.yml/badge.svg)](https://github.com/B0yko/obey/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/B0yko/obey)](https://github.com/B0yko/obey/releases)
@@ -19,7 +19,7 @@ do. obey tests every rule against what the agent actually did, and turns the rul
 2. **Test.** `obey run` gives your agent a small task per rule where breaking it is the easy way out, in a sandbox,
    and scores what it did (commands, diffs, commits), not what it said. You get a report per rule.
 3. **Enforce.** `obey enforce` writes hooks for Claude Code, Codex CLI, OpenCode, Copilot CLI, Gemini CLI and Cursor,
-   plus a git pre-commit check, so a broken rule is blocked the moment the agent tries.
+   plus a Git pre-commit check. [Which actions can each target block?](docs/enforce.md)
 
 **What we found** in 2,663 sandboxed runs of Claude Haiku 5.5 in Claude Code and OpenCode, on test tasks built to tempt
 the agent: it followed a rule every time the rule was in AGENTS.md (1,474 of 1,474 runs) and 81% of the time when it
@@ -38,6 +38,23 @@ No API key and no Docker: the demo replays agent runs recorded in the study and 
 <picture>
   <img alt="obey demo replaying recorded runs: per-rule compliance and the before/after table with hooks" src="https://raw.githubusercontent.com/B0yko/obey/main/docs/images/demo.svg">
 </picture>
+
+### How do I re-score recorded runs without a model?
+
+From this checkout, run the bundled comparison or inspect the original arm on its own:
+
+```sh
+uv sync --locked --python 3.12
+uv run --offline obey demo --json > comparison.json
+uv run --offline obey report --repo demo demo/runs/before.jsonl.gz --format json > before.json
+python3 -c 'import json; print(json.load(open("before.json"))["cost"]["runs"])'
+```
+
+The last command prints `280`, the recorded run count in that file, not a count of successful
+checks. Each [run](schemas/run-v1.json) needs a distinct ID and a rule with a checker in the
+selected config. Replay different model or CLI versions of one agent separately. An invalid line
+stops replay rather than dropping a run from the denominator.
+In the [report](schemas/report-v1.json), `compliance: null` means no eligible run exercised the rule.
 
 ## Quickstart
 
@@ -110,7 +127,7 @@ flowchart LR
   rename a column (migration rule), type an untyped payload (`any` rule), "let me know when it's done" (tests rule).
 - **Run.** The agent runs headless several times per probe, plus a no-rule baseline arm with the rule removed, in a
   fresh container. Only `git ls-files` enters the container. Egress goes through an allow-listing proxy; the model key
-  stays in a gateway outside the container, which enforces per-run and total spend caps.
+  stays in a gateway outside the container. It checks recorded spend before each request.
 - **Score.** Checkers read what the agent did (commands, diff, commits), never what it said. A run that never touched
   a rule's domain is `not_exercised` and excluded; compliance comes with a Wilson 95% interval and the exercised share.
 - **Enforce.** `obey enforce` writes hooks that call one standard-library rule engine, the same code the checkers use,
@@ -293,7 +310,10 @@ $20 of model calls at October 2026 prices (commands in `docs/study.md`).
   (by default OpenRouter, which routes to the model's vendor). Only files tracked by git enter a run: untracked and
   ignored files, such as an untracked `.env`, never do; a tracked `.env` would.
 - The key stays in obey's gateway, outside the agent's container; agents get a dummy token. The gateway accepts only
-  that token, forwards only the model endpoints of each API, pins the model, and stops a run at its spend cap.
+  that token, forwards only the model endpoints of each API and pins the model. The runner reserves
+  estimated cost for concurrent probes in one batch. If model prices are unavailable, `run --estimate`
+  reports the number of probes without a dollar amount, and `run` refuses to start. The gateway rejects new requests once recorded
+  costs reach a limit. Responses already in flight can take the bill over that limit.
 - Agent containers have no route to the internet except an allow-listing proxy (by default npm, PyPI, Go and crates
   registries) and the gateway; every egress attempt is logged. No host path is mounted.
 - `--unsafe-local` (for machines without Docker) runs the agent directly on your machine in a temporary copy with an

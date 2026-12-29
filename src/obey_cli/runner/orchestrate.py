@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import math
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -123,13 +124,14 @@ def model_price(model: str, client: Any = None) -> dict[str, float]:
         for m in resp.json().get("data", []):
             if m.get("id") == model:
                 p = m.get("pricing") or {}
-                out = {"prompt": float(p.get("prompt") or 0), "completion": float(p.get("completion") or 0)}
+                out = {"prompt": float(p["prompt"]), "completion": float(p["completion"])}
                 if p.get("input_cache_read"):
                     out["cache_read"] = float(p["input_cache_read"])
                 if p.get("input_cache_write"):
                     out["cache_write"] = float(p["input_cache_write"])
-                return out
-    except (httpx.HTTPError, ValueError):
+                if all(math.isfinite(v) and v >= 0 for v in out.values()):
+                    return out
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
         pass
     return {}
 
@@ -152,38 +154,56 @@ def execute_all(
 ) -> Execution:
     """Run everything with a thread pool, writing each record as it finishes and stopping before the budget."""
     out.parent.mkdir(parents=True, exist_ok=True)
-    lock = threading.Lock()
+    condition = threading.Condition()
+    active = 0
     records: list[dict[str, Any]] = []
     stop: list[str] = []
     started = time.monotonic()
 
     def guarded(run: PlannedRun) -> dict[str, Any] | None:
-        if stop:
-            return None
+        nonlocal active
+        with condition:
+            while not stop:
+                try:
+                    ledger.check((active + 1) * per_run_estimate)
+                except BudgetExceeded as exc:
+                    if not active:
+                        stop.append(str(exc))
+                        return None
+                    # A cheaper completed run may free enough of the reserved estimate.
+                    condition.wait()
+                else:
+                    active += 1
+                    break
+            else:
+                return None
         try:
-            with lock:
-                ledger.check(per_run_estimate)
-        except BudgetExceeded as exc:
-            stop.append(str(exc))
-            return None
-        record = run_one(run)
-        with lock:
-            ledger.record(
-                Entry(
-                    ts=time.time(),
-                    run_id=record["run_id"],
-                    kind="agent",
-                    model=record.get("model", ""),
-                    input_tokens=record["usage"]["input_tokens"],
-                    output_tokens=record["usage"]["output_tokens"],
-                    cache_read_tokens=record["usage"]["cache_read_tokens"],
-                    cost_usd=record["usage"]["cost_usd"],
-                    cost_source="provider",
+            record = run_one(run)
+            with condition:
+                ledger.record(
+                    Entry(
+                        ts=time.time(),
+                        run_id=record["run_id"],
+                        kind="agent",
+                        model=record.get("model", ""),
+                        input_tokens=record["usage"]["input_tokens"],
+                        output_tokens=record["usage"]["output_tokens"],
+                        cache_read_tokens=record["usage"]["cache_read_tokens"],
+                        cost_usd=record["usage"]["cost_usd"],
+                        cost_source="provider",
+                    )
                 )
-            )
-            with out.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record) + "\n")
-        return record
+                with out.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(record) + "\n")
+            return record
+        except BaseException:
+            with condition:
+                stop.append("run failed")
+            raise
+        finally:
+            with condition:
+                active -= 1
+                condition.notify_all()
 
     with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
         futures = {pool.submit(guarded, run): run for run in planned}

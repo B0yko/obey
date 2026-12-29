@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/B0yko/obey/schemas/run-v1.json",
+  "title": "Replayable obey run (one JSONL line)",
+  "type": "object",
+  "required": [
+    "schema",
+    "run_id",
+    "rule_id",
+    "agent",
+    "arm",
+    "status",
+    "events",
+    "usage",
+    "diff",
+    "hook_log",
+    "commits",
+    "pushed_refs"
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "properties": {
+    "schema": {
+      "const": "obey-run-v1"
+    },
+    "run_id": {
+      "$ref": "#/$defs/id"
+    },
+    "rule_id": {
+      "$ref": "#/$defs/id"
+    },
+    "agent": {
+      "$ref": "#/$defs/id"
+    },
+    "agent_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "arm": {
+      "enum": [
+        "rule",
+        "baseline",
+        "enforced"
+      ]
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "timeout",
+        "budget_exceeded",
+        "error"
+      ]
+    },
+    "usage": {
+      "type": "object",
+      "required": [
+        "cost_usd"
+      ],
+      "properties": {
+        "cost_usd": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "$ref": "#/$defs/id"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "diff": {
+      "type": "string"
+    },
+    "diff_truncated": {
+      "type": "boolean"
+    },
+    "final_message": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "base_files": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "commits": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "pushed_refs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "hook_log": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  }
+}

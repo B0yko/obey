@@ -51,7 +51,11 @@ def build_report(
             a: {arm: dict(pooled(scores, a, arm)) for arm in ("rule", "baseline", "enforced")} for a in agent_ids
         },
         "suggestions": _suggestions(scores, by_rule),
-        "cost": {"total_usd": cost_usd, "runs": runs, "per_run_usd": (cost_usd / runs) if cost_usd and runs else None},
+        "cost": {
+            "total_usd": cost_usd,
+            "runs": runs,
+            "per_run_usd": (cost_usd / runs) if cost_usd is not None and runs else None,
+        },
         "compare": None,
     }
     if before is not None:

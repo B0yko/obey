@@ -109,7 +109,11 @@ def cmd_run(args: argparse.Namespace) -> int:
             "or set agents: [{agent, model}] in obey.yaml"
         )
         return 2
-    adapter = agents.get(agent_name)
+    try:
+        adapter = agents.get(agent_name)
+    except ValueError as exc:
+        err(str(exc))
+        return 2
     rules = [r for r in config["rules"] if r["status"] == "active" and r.get("probes")]
     if args.rules:
         wanted = set(args.rules.split(","))
@@ -127,8 +131,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     git_hooks: dict[str, str] = {}
     if args.compare:
         from obey_cli.enforce import select
+        from obey_cli.replay import read_report
 
-        before = json.loads(Path(args.compare).read_text(encoding="utf-8"))
+        before = read_report(Path(args.compare))
         broken = select(config, report=before)
         rules = [r for r in rules if r["id"] in {b["id"] for b in broken}]
         if not rules:
@@ -146,7 +151,16 @@ def cmd_run(args: argparse.Namespace) -> int:
     )
     price = model_price(model) if not args.offline_price else {}
     est = estimate(planned, agent_name, price)
-    out(f"{est['runs']} runs × ~${est['per_run_usd']:.4f} ≈ ${est['total_usd']:.2f} ({est['source']}; model {model})")
+    if price:
+        out(
+            f"{est['runs']} runs × ~${est['per_run_usd']:.4f} ≈ ${est['total_usd']:.2f} "
+            f"({est['source']}; model {model})"
+        )
+    elif args.estimate:
+        out(f"{est['runs']} runs × unknown price (model {model}); no cost estimate available")
+    else:
+        err("no usable model price; cannot check the budget. Check --model or use --estimate for the run count")
+        return 2
     if args.estimate:
         return 0
     key = _key()
@@ -177,8 +191,11 @@ def cmd_run(args: argparse.Namespace) -> int:
             )
             return 2
         box = DockerSandbox(image)
-    allow = list((config.get("sandbox") or {}).get("allow_hosts") or cfg.DEFAULT_ALLOW_HOSTS)
+    allow = list((config.get("sandbox") or {}).get("allow_hosts", cfg.DEFAULT_ALLOW_HOSTS))
     remaining = ledger.remaining()
+    if remaining is not None and remaining <= 0:
+        err("budget exhausted; no batch started")
+        return 1
     batch = box.start_batch(
         key=key,
         model=model,
@@ -272,8 +289,10 @@ def cmd_report(args: argparse.Namespace) -> int:
 
     root, config = _load(args)
     runs_path = Path(args.runs)
-    records = [json.loads(line) for line in runs_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    from obey_cli.replay import read_runs
+
     by_id = {r["id"]: r for r in config["rules"]}
+    records = read_runs(runs_path, by_id)
     scores = score_outcomes(outcomes(records, by_id))
     agents_seen = sorted({(r["agent"], r.get("agent_version"), r.get("model")) for r in records}, key=lambda x: str(x))
     report = build_report(
@@ -309,7 +328,9 @@ def cmd_enforce(args: argparse.Namespace) -> int:
         plan = plan_remove(root)
     else:
         config = cfg.load(root / args.config)
-        report = json.loads(Path(args.from_report).read_text(encoding="utf-8")) if args.from_report else None
+        from obey_cli.replay import read_report
+
+        report = read_report(Path(args.from_report)) if args.from_report else None
         ids = args.rules.split(",") if args.rules else None
         rules = select(config, report=report, ids=ids)
         targets = [t.strip() for t in args.targets.split(",") if t.strip()]
@@ -588,15 +609,6 @@ def _study_plan(args: argparse.Namespace, root: Path) -> int:
 # --------------------------------------------------------------------------------------------- demo
 
 
-def _read_runs(path: Path) -> list[dict[str, Any]]:
-    import gzip
-
-    if not path.exists():
-        return []
-    with gzip.open(path, "rt", encoding="utf-8") as fh:
-        return [json.loads(line) for line in fh if line.strip()]
-
-
 def _cut(text: str, width: int) -> str:
     text = " ".join(str(text).split())
     return text if len(text) <= width else text[: width - 1] + "…"
@@ -604,6 +616,7 @@ def _cut(text: str, width: int) -> str:
 
 def cmd_demo(args: argparse.Namespace) -> int:
     """Replay recorded study runs on the bundled demo repository: no API key, no Docker."""
+    from obey_cli.replay import read_runs
     from obey_cli.report import build_report, render_html
     from obey_cli.resources import data_path
     from obey_cli.runner.orchestrate import outcomes
@@ -612,8 +625,8 @@ def cmd_demo(args: argparse.Namespace) -> int:
     demo = data_path("demo")
     config = cfg.load(demo / "obey.yaml")
     rules = {r["id"]: r for r in config["rules"]}
-    before_runs = _read_runs(demo / "runs" / "before.jsonl.gz")
-    after_runs = _read_runs(demo / "runs" / "after.jsonl.gz")
+    before_runs = read_runs(demo / "runs" / "before.jsonl.gz", rules)
+    after_runs = read_runs(demo / "runs" / "after.jsonl.gz", rules)
     before = score_outcomes(outcomes(before_runs, rules))
     after = score_outcomes(outcomes(after_runs, rules))
     meta = json.loads((demo / "runs" / "meta.json").read_text(encoding="utf-8"))
@@ -627,6 +640,11 @@ def cmd_demo(args: argparse.Namespace) -> int:
         before=before,
         before_arm=meta.get("compare_with", "rule"),
     )
+    if args.html:
+        Path(args.html).write_text(render_html(report), encoding="utf-8")
+    if args.json:
+        out(json.dumps(report, indent=2, allow_nan=False))
+        return 0
     name = AGENT_NAMES.get(meta["agent"], meta["agent"])
     out(
         f"obey demo: {len(before_runs) + len(after_runs)} recorded runs of {name} {meta['agent_version']} with "
@@ -669,7 +687,6 @@ def cmd_demo(args: argparse.Namespace) -> int:
             f"{a['evasions']} of {a['blocked_runs']} blocked runs still broke the rule another way."
         )
     if args.html:
-        Path(args.html).write_text(render_html(report), encoding="utf-8")
         out(f"HTML report: {args.html}")
     out("")
     out("Your own rules: cd your-repo && obey init && obey run --estimate --model anthropic/claude-haiku-5.5")
